@@ -16,7 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 VERSION = "2.1.358"
 MODEL = "deepseek-flash"
 EFFORT = "max"  # Platform canonical tier for the public `ultra` alias.
-MAX_TURNS = 64
+MAX_TURNS = 128
 MAX_OUTPUT_TOKENS = 65536
 WALL_SECONDS = 40 * 60
 MCP_NAME = "benchmark_source"
