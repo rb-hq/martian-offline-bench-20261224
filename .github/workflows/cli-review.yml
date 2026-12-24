@@ -1,0 +1,70 @@
+name: CLI harness benchmark
+run-name: 'CLI harness benchmark ${{ inputs.batch }}'
+on:
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: Unique pilot or batch identifier
+        required: true
+        type: string
+      cases:
+        description: JSON matrix of harness and exact benchmark PR numbers
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  review:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    environment: benchmark-review
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(inputs.cases) }}
+    concurrency:
+      group: cli-review-${{ matrix.harness }}-${{ matrix.pr }}
+      cancel-in-progress: false
+    env:
+      HARNESS: ${{ matrix.harness }}
+      PR_NUMBER: ${{ matrix.pr }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify unprocessed immutable case
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 trusted/.github/cli-harness/store_cli_result.py check "$HARNESS" "$PR_NUMBER"
+          python3 trusted/.github/cli-harness/prepare_case.py "$PR_NUMBER" "$RUNNER_TEMP/review-case"
+      - name: Run isolated reviewer
+        shell: bash
+        env:
+          CODEX_CONFIG: ${{ secrets.CODEX_CONFIG }}
+          MODEL_CATALOG: ${{ secrets.MODEL_CATALOG }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import tomllib, os
+          c=tomllib.loads(os.environ["CODEX_CONFIG"])
+          key=c["model_providers"][c["model_provider"]]["experimental_bearer_token"]
+          assert isinstance(key,str) and key
+          print("::add-mask::"+key)
+          PY
+          bash trusted/.github/cli-harness/run_cli_case.sh "$RUNNER_TEMP/review-case" "$HARNESS"
+      - name: Preserve validated public review in Git ref
+        if: success()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 trusted/.github/cli-harness/store_cli_result.py save "$HARNESS" "$PR_NUMBER" "$RUNNER_TEMP/review-case/output/result.json" "$RUNNER_TEMP/review-case/meter/meter.json"
