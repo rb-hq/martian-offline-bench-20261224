@@ -252,7 +252,7 @@ def main():
     if not re.fullmatch(r'benchmark-[0-9a-f]{32,64}',fake):raise Reject('invalid isolated client token')
     server=ThreadingHTTPServer(('0.0.0.0',8080),Handler)
     server.origin=origin;server.key=key;server.fake=fake;server.meter=Meter()
-    server.opener=urllib.request.build_opener(NoRedirect())
+    server.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
     server.serve_forever()
 if __name__=='__main__':
     main()

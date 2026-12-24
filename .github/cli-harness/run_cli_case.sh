@@ -52,6 +52,27 @@ cleanup() {
   docker network rm "$net" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+stage=direct-origin-config
+direct_origin_args=()
+direct_origin=''
+if [[ "${BENCHMARK_DIRECT_ORIGIN:-0}" = 1 ]]; then
+  direct_origin=$(python3 - <<'PYTHON_ORIGIN_IP'
+import ipaddress,os
+try:
+    raw=os.environ["BENCHMARK_DIRECT_ORIGIN_IP"]
+    ip=ipaddress.IPv4Address(raw)
+    if str(ip)!=raw or not ip.is_global or ip.is_multicast:
+        raise ValueError
+except (KeyError,ValueError):
+    raise SystemExit("Direct origin requires a canonical public unicast IPv4 address")
+print(ip)
+PYTHON_ORIGIN_IP
+)
+  direct_origin_args=(--add-host "api.promplate.dev:$direct_origin")
+fi
+# Only the trusted host mapping and the dedicated TLS probe need the address.
+# No secret is passed into the reviewer or inherited by container processes.
+unset BENCHMARK_DIRECT_ORIGIN_IP
 stage=image-build
 docker build -q -t "$image" "$trusted"
 stage=network-create
@@ -105,7 +126,7 @@ except Exception as err:
     raise SystemExit(1)
 PYTHON_PREFLIGHT
 stage=proxy-start
-docker run -d --name "$proxy" --network bridge --read-only --tmpfs /tmp:rw,nosuid,size=32m --cap-drop ALL --security-opt no-new-privileges --memory 768m --pids-limit 64 \
+docker run -d --name "$proxy" --network bridge "${direct_origin_args[@]}" --read-only --tmpfs /tmp:rw,nosuid,size=32m --cap-drop ALL --security-opt no-new-privileges --memory 768m --pids-limit 64 \
   -e CODEX_CONFIG -e BENCHMARK_FAKE_TOKEN="$fake" -e METER_PATH=/meter/meter.json \
   -v "$trusted:/trusted:ro" -v "$meter:/meter:rw" --entrypoint python3 "$image" /trusted/review_proxy.py >/dev/null
 stage=proxy-start
@@ -129,6 +150,33 @@ for _ in $(seq 1 10); do
 done
 [[ "$local_ready" = true ]] || exit 1
 echo "Proxy loopback health verified"
+if [[ -n "$direct_origin" ]]; then
+  stage=direct-origin-tls
+  # No HTTP/model request: prove the exact mapped peer and default trust store
+  # TLS validation using the canonical API hostname for SNI and verification.
+  docker exec -i "$proxy" python3 - "$direct_origin" <<'PYTHON_ORIGIN_TLS'
+import ipaddress,socket,ssl,sys
+host="api.promplate.dev"
+try:
+    expected=ipaddress.IPv4Address(sys.argv[1])
+    addresses=socket.getaddrinfo(host,443,socket.AF_UNSPEC,socket.SOCK_STREAM)
+    if not addresses or {ipaddress.IPv4Address(a[4][0]) for a in addresses}!={expected}:
+        raise ValueError("origin resolution mismatch")
+    context=ssl.create_default_context()
+    if not context.check_hostname or context.verify_mode!=ssl.CERT_REQUIRED:
+        raise ValueError("TLS verification disabled")
+    with socket.create_connection((host,443),timeout=10) as tcp:
+        if ipaddress.IPv4Address(tcp.getpeername()[0])!=expected:
+            raise ValueError("TCP peer mismatch")
+        with context.wrap_socket(tcp,server_hostname=host):
+            pass
+except Exception as err:
+    # No exception message, IP, certificate, or other endpoint details.
+    print("Direct origin TLS verification failed: "+type(err).__name__,flush=True)
+    raise SystemExit(1)
+print("Direct origin mapping, peer and TLS identity verified; no inference",flush=True)
+PYTHON_ORIGIN_TLS
+fi
 script=run_codex.py
 [[ "$harness" = claude-code ]] && script=claude_runner.py
 stage=isolated-peer-health

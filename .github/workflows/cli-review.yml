@@ -16,6 +16,11 @@ on:
         required: false
         type: boolean
         default: false
+      direct_origin:
+        description: Use a privately configured direct origin, retaining hostname/TLS verification
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -57,6 +62,8 @@ jobs:
           CODEX_CONFIG: ${{ secrets.CODEX_CONFIG }}
           MODEL_CATALOG: ${{ secrets.MODEL_CATALOG }}
           BENCHMARK_HEALTH_ONLY: ${{ inputs.health_only && '1' || '0' }}
+          BENCHMARK_DIRECT_ORIGIN: ${{ inputs.direct_origin && '1' || '0' }}
+          BENCHMARK_DIRECT_ORIGIN_IP: ${{ inputs.direct_origin && secrets.BENCHMARK_DIRECT_ORIGIN_IP || '' }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
