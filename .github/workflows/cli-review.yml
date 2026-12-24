@@ -11,6 +11,11 @@ on:
         description: JSON matrix of harness and exact benchmark PR numbers
         required: true
         type: string
+      health_only:
+        description: Verify isolated Docker health without reviewer inference
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -51,6 +56,7 @@ jobs:
         env:
           CODEX_CONFIG: ${{ secrets.CODEX_CONFIG }}
           MODEL_CATALOG: ${{ secrets.MODEL_CATALOG }}
+          BENCHMARK_HEALTH_ONLY: ${{ inputs.health_only && '1' || '0' }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -62,7 +68,7 @@ jobs:
           PY
           bash trusted/.github/cli-harness/run_cli_case.sh "$RUNNER_TEMP/review-case" "$HARNESS"
       - name: Preserve validated public review in Git ref
-        if: success()
+        if: ${{ success() && !inputs.health_only }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
