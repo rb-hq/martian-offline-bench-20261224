@@ -1,0 +1,19 @@
+name: Copilot native review synthetic validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Offline policy tests
+        run: python3 .github/cli-harness/test_copilot_policy.py
+      - name: Actual pinned CLI with synthetic upstream on internal Docker network
+        run: bash .github/cli-harness/test_copilot_docker.sh

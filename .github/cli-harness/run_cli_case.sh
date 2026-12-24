@@ -2,7 +2,7 @@
 set -euo pipefail
 case_dir=$1
 harness=$2
-[[ "$harness" = raw-codex || "$harness" = claude-code ]]
+[[ "$harness" = raw-codex || "$harness" = claude-code || "$harness" = copilot-cli ]]
 trusted=$(cd "$(dirname "$0")" && pwd)
 id="cli-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$PR_NUMBER-$harness"
 net="$id-net"
@@ -74,7 +74,9 @@ fi
 # No secret is passed into the reviewer or inherited by container processes.
 unset BENCHMARK_DIRECT_ORIGIN_IP
 stage=image-build
-docker build -q -t "$image" "$trusted"
+build_args=()
+[[ "$harness" != copilot-cli ]] || build_args=(--build-arg INSTALL_COPILOT=1)
+docker build -q "${build_args[@]}" -t "$image" "$trusted"
 stage=network-create
 docker network create --internal "$net" >/dev/null
 [[ "$(docker network inspect --format '{{.Internal}} {{.EnableIPv6}}' "$net")" = "true false" ]] || exit 1
@@ -179,6 +181,7 @@ PYTHON_ORIGIN_TLS
 fi
 script=run_codex.py
 [[ "$harness" = claude-code ]] && script=claude_runner.py
+[[ "$harness" = copilot-cli ]] && script=copilot_runner.py
 stage=isolated-peer-health
 # Explicit host mapping uses only the verified network-specific proxy address.
 # http.client opens a direct TCP connection; no inherited HTTP proxy is consulted.

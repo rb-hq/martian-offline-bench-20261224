@@ -25,7 +25,7 @@ def gh(path,method='GET',data=None,return_missing=False,timeout=60):
         raise CheckpointAPIError(retryable=(method=='GET' and retryable))
     return json.loads(r.stdout)
 def scope(h,n):
-    if h not in ('raw-codex','claude-code') or not re.fullmatch(r'(?:[1-9]|[1-4][0-9]|50)',n):raise ValueError('invalid scope')
+    if h not in ('raw-codex','claude-code','copilot-cli') or not re.fullmatch(r'(?:[1-9]|[1-4][0-9]|50)',n):raise ValueError('invalid scope')
     case=json.loads((HERE/'cli-cases.json').read_text())[n]
     return {**case, 'case':int(n)}, f'heads/cli-reviews-strict/{h}/pr-{int(n):03d}'
 def blob(path):
@@ -36,7 +36,7 @@ def blob(path):
 def valid_result(h,row,res,meter):
     allowed = {'requests','input_tokens_or_conservative_bound','output_tokens_or_conservative_bound','last_usage_known','status','requested_model','requested_efforts','response_model_observed','forwarded_tool_counts','upstream_stopped','attestation_version','attestation_status','count_token_requests','inference_attestations','case_identity','strict_routing'}
     if set(meter) != allowed: raise ValueError('unexpected public meter fields')
-    if set(res) - {'tool','head','base','model','review_text','cli_version','status','response_facing_model','requested_effort','cli_effort','effort_evidence','usage'}: raise ValueError('unexpected public result fields')
+    if set(res) - {'tool','head','base','model','review_text','cli_version','status','response_facing_model','requested_effort','cli_effort','effort_evidence','usage','native_review'}: raise ValueError('unexpected public result fields')
     expected = {'harness':h,'case':row['case'],'head':row['head'],'base':row['base']}
     if not isinstance(meter['case_identity'],dict) or type(meter['case_identity'].get('case')) is not int or meter['case_identity'] != expected or meter['strict_routing'] is not True: raise ValueError('unmatched meter identity')
     for key in ('input_tokens_or_conservative_bound','output_tokens_or_conservative_bound'):
@@ -48,6 +48,15 @@ def valid_result(h,row,res,meter):
     if not meter.get('requested_efforts') or set(meter['requested_efforts'])-{'max','ultra'}:raise ValueError('unverified request effort')
     if meter.get('response_model_observed')!=['deepseek-flash']:raise ValueError('unverified response-facing model')
     if meter.get('status')!=200 or meter.get('upstream_stopped') is not False:raise ValueError('reviewer request failed or stopped')
+    if h=='copilot-cli':
+        nr=res.get('native_review')
+        if (res.get('cli_version')!='1.0.129' or res.get('cli_effort')!='max' or res.get('requested_effort')!='ultra'
+            or not isinstance(nr,dict) or set(nr)!={'agent','completed','byok_requests'}
+            or nr.get('agent')!='code-review' or nr.get('completed') is not True
+            or type(nr.get('byok_requests')) is not int or nr['byok_requests']!=meter['requests']
+            or nr['byok_requests']<2 or meter['forwarded_tool_counts']!=[4,5]):
+            raise ValueError('unverified native Copilot review')
+    elif 'native_review' in res:raise ValueError('unexpected native review evidence')
     # Versioned capture is required for new checkpoints. A legacy checkpoint
     # remains historical; do not retroactively claim it has wallet evidence.
     if meter.get('attestation_version')!=1 or meter.get('attestation_status')!='awaiting-wallet-verification':raise ValueError('missing trace digest receipt')
@@ -80,6 +89,11 @@ def verify_published_ref(ref,commit):
         if actual!=commit:raise ValueError('checkpoint readback mismatch')
         return
     raise CheckpointAPIError()
+def public_result(h,res):
+    sanitized={k:res[k] for k in ('tool','head','base','model','review_text')}
+    if h=='copilot-cli':
+        for k in ('native_review','cli_version','cli_effort','requested_effort'):sanitized[k]=res[k]
+    return sanitized
 def main():
     op,h,n=sys.argv[1:4];row,ref=scope(h,n)
     existing=gh('git/ref/'+ref,return_missing=True)
@@ -93,7 +107,7 @@ def main():
     res=json.loads(result.read_text());meter=json.loads(meter_file.read_text());valid_result(h,row,res,meter)
     # Publish the validated minimal result, not arbitrary CLI metadata.
     import tempfile
-    sanitized = {k:res[k] for k in ('tool','head','base','model','review_text')}
+    sanitized=public_result(h,res)
     with tempfile.TemporaryDirectory() as tmp:
         entries=[]
         for name,value in [('result.json',sanitized),('meter.json',meter)]:
