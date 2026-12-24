@@ -1,0 +1,51 @@
+name: Import public benchmark case
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Public owner/repo
+        required: true
+        type: string
+      base:
+        required: true
+        type: string
+      head:
+        required: true
+        type: string
+      case:
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: import-${{ inputs.case }}
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SOURCE: ${{ inputs.source }}
+      BASE_SHA: ${{ inputs.base }}
+      HEAD_SHA: ${{ inputs.head }}
+      CASE: ${{ inputs.case }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Import exact public commits without checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CASE" =~ ^case-[0-9]{3}$ ]]
+          git init --bare "$RUNNER_TEMP/source.git"
+          cd "$RUNNER_TEMP/source.git"
+          git remote add source "https://github.com/$SOURCE.git"
+          git fetch --no-tags source "$BASE_SHA:refs/heads/$CASE-base" "$HEAD_SHA:refs/heads/$CASE-head"
+          test "$(git rev-parse "refs/heads/$CASE-base")" = "$BASE_SHA"
+          test "$(git rev-parse "refs/heads/$CASE-head")" = "$HEAD_SHA"
+          git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
+          git remote add target "https://github.com/$GITHUB_REPOSITORY.git"
+          gh auth setup-git
+          git push --atomic target "refs/heads/$CASE-base:refs/heads/$CASE-base" "refs/heads/$CASE-head:refs/heads/$CASE-head"
+          git ls-remote target "refs/heads/$CASE-base" "refs/heads/$CASE-head"
+
