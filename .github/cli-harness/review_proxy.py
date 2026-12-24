@@ -2,7 +2,7 @@
 """Trusted benchmark-only DS transport. Agent gets only a fake key.
 No request/response content, credentials or tool text are logged.
 """
-import json, os, pathlib, re, threading, time, tomllib, urllib.error, urllib.request
+import hashlib, json, os, pathlib, re, threading, time, tomllib, urllib.error, urllib.request
 from enum import Enum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -18,6 +18,22 @@ MAX_PER_REQUEST_OUTPUT = 65_536
 ALLOWED = {'/v1/messages', '/v1/messages/count_tokens', '/v1/responses'}
 FORWARD_HEADERS = {'anthropic-version', 'anthropic-beta', 'openai-beta', 'accept'}
 SAFE_EFFORT = {'max', 'ultra'}
+COUNT_TOKENS = '/v1/messages/count_tokens'
+ATTESTATION_VERSION = 1
+
+def identifier_digest(headers, name, pattern):
+    # Record only a nonreversible digest of a single strictly shaped opaque identifier.
+    # Never publish the original header or any arbitrary header value.
+    values = headers.get_all(name, [])
+    if len(values) != 1 or not re.fullmatch(pattern, values[0]):
+        return None
+    return hashlib.sha256(values[0].encode('ascii')).hexdigest()
+
+def response_identifiers(headers):
+    return {
+        'trace_sha256': identifier_digest(headers, 'x-gateway-trace-id', r'[0-9a-f]{32}'),
+        'charge_sha256': identifier_digest(headers, 'x-request-id', r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'),
+    }
 class Reject(Exception): pass
 class UpstreamStopped(Reject): pass
 
@@ -109,8 +125,9 @@ def native_user_agent(route,headers):
     return values[0]
 
 class Meter:
-    def __init__(self):
-        self.lock=threading.Condition(); self.started=time.monotonic(); self.requests=0; self.input=0;self.output=0;self.active=False;self.models=set();self.efforts=set();self.tool_counts=set();self.stopped=False
+    def __init__(self, identity=None):
+        self.identity=identity
+        self.lock=threading.Condition(); self.started=time.monotonic(); self.requests=0; self.input=0;self.output=0;self.active=False;self.models=set();self.efforts=set();self.tool_counts=set();self.stopped=False;self.count_token_requests=0;self.attestations=[]
     def begin(self,cap,effort=None,tool_count=None):
         deadline=min(self.started+MAX_SECONDS,time.monotonic()+MAX_ADMISSION_WAIT)
         with self.lock:
@@ -140,20 +157,47 @@ class Meter:
             with self.lock:
                 # Fail closed for unknown accounting: charge a conservative request-size
                 # proxy and full allowed output, not zero. count_tokens is non-inference.
-                if route!='/v1/messages/count_tokens':
+                if status<200 or status>=300 or observed.get("transport_incomplete"):self.stopped=True
+                if route == COUNT_TOKENS:
+                    self.count_token_requests += 1
+                else:
                     self.input += observed.get('input',wire_size)
                     self.output += observed.get('output',cap)
-                if status<200 or status>=300 or observed.get("transport_incomplete"):self.stopped=True
-                if observed.get('served_model')==MODEL:self.models.add(MODEL)
-                elif observed.get('served_model'):self.models.add('unexpected-or-provider-alias')
-                row={'requests':self.requests,'input_tokens_or_conservative_bound':self.input,'output_tokens_or_conservative_bound':self.output,'last_usage_known':('input' in observed and 'output'in observed),'status':status,'requested_model':MODEL,'requested_efforts':sorted(self.efforts),'response_model_observed':sorted(self.models),'forwarded_tool_counts':sorted(self.tool_counts),'upstream_stopped':self.stopped}
+                    models = []
+                    if observed.get('expected_model_seen'): models.append(MODEL)
+                    if observed.get('unexpected_model_seen'): models.append('unexpected-or-provider-alias')
+                    if not models: models.append('unreported-model')
+                    self.models.update(models)
+                    identifiers = observed.get('identifiers', {})
+                    record = {'request': self.requests, 'route': route, 'status': status,
+                              'response_model_observed': models,
+                              'trace_sha256': identifiers.get('trace_sha256'),
+                              'charge_sha256': identifiers.get('charge_sha256')}
+                    # No new lease may be admitted after an ambiguous response label,
+                    # missing attestation or reused identifier. Finish accounting for
+                    # the already-admitted response first. Never infer actual model
+                    # from the client-facing label; wallet reconciliation happens offline.
+                    duplicate = any(record[field] is not None and prior[field] == record[field]
+                                    for prior in self.attestations
+                                    for field in ('trace_sha256', 'charge_sha256'))
+                    if models != [MODEL] or not (record['trace_sha256'] or record['charge_sha256']) or duplicate:
+                        self.stopped = True
+                    self.attestations.append(record)
+                row={'requests':self.requests,'input_tokens_or_conservative_bound':self.input,'output_tokens_or_conservative_bound':self.output,'last_usage_known':('input' in observed and 'output'in observed),'status':status,'requested_model':MODEL,'requested_efforts':sorted(self.efforts),'response_model_observed':sorted(self.models),'forwarded_tool_counts':sorted(self.tool_counts),'upstream_stopped':self.stopped,
+                     'case_identity':self.identity,'strict_routing':True,'attestation_version':ATTESTATION_VERSION,'attestation_status':'awaiting-wallet-verification',
+                     'count_token_requests':self.count_token_requests,'inference_attestations':list(self.attestations)}
                 if 'error_category' in observed:row['upstream_error_category']=observed['error_category']
             # Publish without holding the condition lock: waiters can enforce
             # their deadline, but the active lease still excludes admission.
             path=os.environ.get('METER_PATH')
             if path:
                 p=pathlib.Path(path);t=p.with_suffix('.tmp');t.write_text(json.dumps(row)+'\n');t.replace(p)
-            print(json.dumps(row),flush=True)
+            # The cumulative list is written to the receipt once. Log one digest
+            # record per inference rather than quadratically repeating the list.
+            summary = {k:v for k,v in row.items() if k != 'inference_attestations'}
+            if route != COUNT_TOKENS:
+                summary['last_inference_attestation'] = row['inference_attestations'][-1]
+            print(json.dumps(summary),flush=True)
         except Exception:
             with self.lock:self.stopped=True
             raise
@@ -168,7 +212,10 @@ def observe(doc, totals):
     if not isinstance(doc,dict): return
     for obj in (doc,doc.get('response'),doc.get('message')):
         if not isinstance(obj,dict):continue
-        if isinstance(obj.get('model'),str):totals['served_model']=obj['model']
+        if isinstance(obj.get('model'),str) and obj['model']:
+            # Stickiness matters: a later terminal snapshot can echo the requested
+            # model after a different model appeared in an earlier event.
+            totals['expected_model_seen' if obj['model']==MODEL else 'unexpected_model_seen']=True
         usage=obj.get('usage')
         if not isinstance(usage,dict):continue
         for target,field in [('input','input_tokens'),('output','output_tokens')]:
@@ -258,6 +305,7 @@ class Handler(BaseHTTPRequestHandler):
             else:h['Authorization']='Bearer '+self.server.key
             for k,v in self.headers.items():
                 if k.lower() in FORWARD_HEADERS: h[k]=v
+            if route != COUNT_TOKENS: h['x-promplate-no-fallback']='1'
             req=urllib.request.Request(self.server.origin+self.path,data=wire,headers=h,method='POST')
             try: resp=self.server.opener.open(req,timeout=120)
             except urllib.error.HTTPError as exc:
@@ -270,6 +318,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_protocol_error(route,status if 400<=status<600 else 502,'upstream returned HTTP '+str(status));return
             with resp:
                 status=resp.status
+                if route != COUNT_TOKENS:
+                    totals['identifiers']=response_identifiers(resp.headers)
                 self.send_response(status);ctype=resp.headers.get('Content-Type','application/json');self.send_header('Content-Type',ctype);self.end_headers()
                 if 'text/event-stream' in ctype:
                     # Read SSE lines rather than waiting for entire response.
@@ -310,7 +360,15 @@ def main():
     fake=os.environ.get('BENCHMARK_FAKE_TOKEN','')
     if not re.fullmatch(r'benchmark-[0-9a-f]{32,64}',fake):raise Reject('invalid isolated client token')
     server=ThreadingHTTPServer(('0.0.0.0',8080),Handler)
-    server.origin=origin;server.key=key;server.fake=fake;server.meter=Meter()
+    # Harness/case comes from the workflow, never from the agent request.
+    from store_cli_result import scope
+    import sys
+    harness, case = sys.argv[1:3]
+    row, _ = scope(harness, case)
+    identity = {'harness':harness,'case':int(case),'head':row['head'],'base':row['base']}
+    if not all(re.fullmatch(r'[0-9a-f]{40}', identity[k]) for k in ('head','base')):
+        raise Reject('invalid immutable case refs')
+    server.origin=origin;server.key=key;server.fake=fake;server.meter=Meter(identity)
     server.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
     server.serve_forever()
 if __name__=='__main__':

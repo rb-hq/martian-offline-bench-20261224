@@ -128,7 +128,7 @@ PYTHON_PREFLIGHT
 stage=proxy-start
 docker run -d --name "$proxy" --network bridge "${direct_origin_args[@]}" --read-only --tmpfs /tmp:rw,nosuid,size=32m --cap-drop ALL --security-opt no-new-privileges --memory 768m --pids-limit 64 \
   -e CODEX_CONFIG -e BENCHMARK_FAKE_TOKEN="$fake" -e METER_PATH=/meter/meter.json \
-  -v "$trusted:/trusted:ro" -v "$meter:/meter:rw" --entrypoint python3 "$image" /trusted/review_proxy.py >/dev/null
+  -v "$trusted:/trusted:ro" -v "$meter:/meter:rw" --entrypoint python3 "$image" /trusted/review_proxy.py "$harness" "$PR_NUMBER" >/dev/null
 stage=proxy-start
 [[ "$(docker inspect --format '{{.State.Running}}' "$proxy")" = true ]] || exit 1
 stage=proxy-connect
