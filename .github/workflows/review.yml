@@ -34,6 +34,18 @@ jobs:
           assert isinstance(token, str) and token
           print("::add-mask::" + token)
           PYTHON_MASK
+      - name: Prepare exact orphan-gitlink auth cleanup
+        if: inputs.pr == '45'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shim=$(mktemp -d "$RUNNER_TEMP/benchmark-git.XXXXXX")
+          gh api "repos/$GITHUB_REPOSITORY/contents/.github/scripts/checkout-orphan-git.py?ref=$GITHUB_SHA" \
+            -H 'Accept: application/vnd.github.raw' > "$shim/git"
+          chmod 700 "$shim/git"
+          printf '%s\n' "$shim" >> "$GITHUB_PATH"
       - name: Review fixed benchmark input
         uses: promplate/code-review@6f6e88462c2f2cb7b7669f6e26245285dca35257
         with:
