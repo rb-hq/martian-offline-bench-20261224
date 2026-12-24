@@ -58,10 +58,58 @@ stage=network-create
 docker network create --internal "$net" >/dev/null
 [[ "$(docker network inspect --format '{{.Internal}} {{.EnableIPv6}}' "$net")" = "true false" ]] || exit 1
 echo "Isolated reviewer network created"
+stage=proxy-preflight
+# Same UID, secret and mounts as the proxy, but no external network and no
+# request handler. Run in the foreground so startup diagnostics cannot vanish
+# with a stopped detached container or a non-readable Docker log driver.
+docker run --rm -i --network none --read-only --tmpfs /tmp:rw,nosuid,size=32m --cap-drop ALL --security-opt no-new-privileges --memory 768m --pids-limit 64 \
+  -e CODEX_CONFIG -e BENCHMARK_FAKE_TOKEN="$fake" -e METER_PATH=/meter/meter.json \
+  -v "$trusted:/trusted:ro" -v "$meter:/meter:rw" --entrypoint python3 "$image" - <<'PYTHON_PREFLIGHT'
+import os,pathlib,re,runpy,tempfile
+stage="trusted-script"
+try:
+    assert pathlib.Path("/trusted/review_proxy.py").is_file()
+    proxy=runpy.run_path("/trusted/review_proxy.py")
+    print("Proxy preflight: trusted module loaded",flush=True)
+    stage="trusted-config"
+    try:
+        origin,key=proxy["config"]()
+    except proxy["Reject"] as err:
+        # The only allowed Reject messages below are fixed strings in config().
+        safe={
+            "unexpected trusted provider endpoint",
+            "review configuration does not match expected DS model and tier",
+            "missing dedicated benchmark key",
+        }
+        reason=str(err)
+        print("Proxy preflight: "+(reason if reason in safe else "configuration rejected"),flush=True)
+        raise
+    assert origin and key
+    print("Proxy preflight: provider configuration accepted",flush=True)
+    stage="fake-token"
+    assert re.fullmatch(r"benchmark-[0-9a-f]{32,64}",os.environ.get("BENCHMARK_FAKE_TOKEN",""))
+    stage="meter-directory"
+    meter=pathlib.Path(os.environ["METER_PATH"])
+    assert not meter.exists()
+    with tempfile.NamedTemporaryFile(dir=meter.parent,prefix=".preflight-") as f:
+        f.write(b"health-only")
+        f.flush()
+    print("Proxy preflight: meter directory writable",flush=True)
+    stage="listen"
+    with proxy["ThreadingHTTPServer"](("0.0.0.0",8080),proxy["Handler"]):
+        pass
+    print("Proxy preflight: listen succeeded; no inference",flush=True)
+except Exception as err:
+    # Never print traceback, input data, config values or arbitrary messages.
+    print(f"Proxy preflight failed: stage={stage} error={type(err).__name__}",flush=True)
+    raise SystemExit(1)
+PYTHON_PREFLIGHT
 stage=proxy-start
 docker run -d --name "$proxy" --network bridge --read-only --tmpfs /tmp:rw,nosuid,size=32m --cap-drop ALL --security-opt no-new-privileges --memory 768m --pids-limit 64 \
   -e CODEX_CONFIG -e BENCHMARK_FAKE_TOKEN="$fake" -e METER_PATH=/meter/meter.json \
-  -v "$trusted:/trusted:ro" -v "$meter:/meter:rw" "$image" python3 /trusted/review_proxy.py >/dev/null
+  -v "$trusted:/trusted:ro" -v "$meter:/meter:rw" --entrypoint python3 "$image" /trusted/review_proxy.py >/dev/null
+stage=proxy-start
+[[ "$(docker inspect --format '{{.State.Running}}' "$proxy")" = true ]] || exit 1
 stage=proxy-connect
 docker network connect --alias review-proxy "$net" "$proxy"
 proxy_ip=$(docker inspect --format "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$proxy")
