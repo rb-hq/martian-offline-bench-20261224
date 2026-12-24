@@ -17,6 +17,7 @@ ALLOWED = {'/v1/messages', '/v1/messages/count_tokens', '/v1/responses'}
 FORWARD_HEADERS = {'anthropic-version', 'anthropic-beta', 'openai-beta', 'accept'}
 SAFE_EFFORT = {'max', 'ultra'}
 class Reject(Exception): pass
+class UpstreamStopped(Reject): pass
 
 def config():
     data = tomllib.loads(os.environ['CODEX_CONFIG'])
@@ -84,9 +85,10 @@ def filter_tools(route,data):
 
 class Meter:
     def __init__(self):
-        self.lock=threading.Lock(); self.started=time.monotonic(); self.requests=0; self.input=0;self.output=0;self.active=False;self.models=set();self.efforts=set();self.tool_counts=set()
+        self.lock=threading.Lock(); self.started=time.monotonic(); self.requests=0; self.input=0;self.output=0;self.active=False;self.models=set();self.efforts=set();self.tool_counts=set();self.stopped=False
     def begin(self,cap,effort=None,tool_count=None):
         with self.lock:
+            if self.stopped:raise UpstreamStopped("upstream failed; case stopped")
             if self.active or self.requests>=MAX_REQUESTS or self.input>=MAX_INPUT or self.output+cap>MAX_OUTPUT or time.monotonic()-self.started>=MAX_SECONDS: raise Reject('benchmark request/time/token budget reached')
             self.requests+=1;self.active=True
             if effort in SAFE_EFFORT:self.efforts.add(effort)
@@ -100,9 +102,11 @@ class Meter:
                 self.input += observed.get('input',wire_size)
                 self.output += observed.get('output',cap)
             self.active=False
+            if status<200 or status>=300 or observed.get("transport_incomplete"):self.stopped=True
             if observed.get('served_model')==MODEL:self.models.add(MODEL)
             elif observed.get('served_model'):self.models.add('unexpected-or-provider-alias')
-            row={'requests':self.requests,'input_tokens_or_conservative_bound':self.input,'output_tokens_or_conservative_bound':self.output,'last_usage_known':('input' in observed and 'output'in observed),'status':status,'requested_model':MODEL,'requested_efforts':sorted(self.efforts),'response_model_observed':sorted(self.models),'forwarded_tool_counts':sorted(self.tool_counts)}
+            row={'requests':self.requests,'input_tokens_or_conservative_bound':self.input,'output_tokens_or_conservative_bound':self.output,'last_usage_known':('input' in observed and 'output'in observed),'status':status,'requested_model':MODEL,'requested_efforts':sorted(self.efforts),'response_model_observed':sorted(self.models),'forwarded_tool_counts':sorted(self.tool_counts),'upstream_stopped':self.stopped}
+            if 'error_category' in observed:row['upstream_error_category']=observed['error_category']
             path=os.environ.get('METER_PATH')
             if path:
                 p=pathlib.Path(path);t=p.with_suffix('.tmp');t.write_text(json.dumps(row)+'\n');t.replace(p)
@@ -123,6 +127,32 @@ def observe(doc, totals):
                     n+=sum(usage.get(k,0) for k in ('cache_read_input_tokens','cache_creation_input_tokens') if type(usage.get(k,0)) is int)
                 totals[target]=max(totals.get(target,0),n)
 
+SAFE_ERROR_TYPES={
+    'invalid_request_error','authentication_error','permission_error',
+    'permission_denied','forbidden','invalid_api_key','rate_limit_error',
+    'rate_limit_exceeded','not_found_error','overloaded_error','api_error',
+    'insufficient_quota','unsupported_model','model_not_found',
+}
+
+def classify_http_error(exc):
+    # Only enumerated categories leave the boundary; body text/header values do not.
+    if exc.headers.get('cf-mitigated','').lower()=='challenge':
+        return 'cloudflare-challenge'
+    ctype=exc.headers.get('Content-Type','').split(';',1)[0].lower()
+    if ctype=='text/html':return 'html-error'
+    if ctype!='application/json' and not ctype.endswith('+json'):return 'non-json-error'
+    try:
+        raw=exc.read(32769)
+        if len(raw)>32768:return 'oversized-json-error'
+        obj=json.loads(raw)
+        error=obj.get('error',{}) if isinstance(obj,dict) else {}
+        if isinstance(error,dict):
+            for field in ('code','type'):
+                v=error.get(field)
+                if isinstance(v,str) and v in SAFE_ERROR_TYPES:return 'json-'+v
+        return 'json-error'
+    except (OSError,ValueError,TypeError):return 'unreadable-json-error'
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
@@ -133,6 +163,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/health':
             self.send_response(200);self.end_headers();self.wfile.write(b'ok')
         else:self.send_error(404)
+    def send_protocol_error(self,route,status,message):
+        if status==401:kind='authentication_error'
+        elif status==403:kind='permission_error'
+        elif status==429:kind='rate_limit_error'
+        elif 400<=status<500:kind='invalid_request_error'
+        else:kind='api_error'
+        error={'type':kind,'message':message}
+        payload={'type':'error','error':error} if route.startswith('/v1/messages') else {'error':error}
+        raw=json.dumps(payload,separators=(',',':')).encode()
+        self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
     def do_POST(self):
         if self.headers.get('Authorization')!='Bearer '+self.server.fake and self.headers.get('x-api-key')!=self.server.fake:
             self.send_error(403,'benchmark proxy token refused');return
@@ -150,6 +190,8 @@ class Handler(BaseHTTPRequestHandler):
             wire=json.dumps(data,separators=(',',':')).encode()
             effort=data.get('reasoning',{}).get('effort') if route=='/v1/responses' else data.get('output_config',{}).get('effort')
             self.server.meter.begin(cap,effort,count)
+        except UpstreamStopped:
+            self.send_protocol_error(route,400,'benchmark case stopped after an upstream error');return
         except (ValueError,Reject,TypeError,AttributeError):
             self.send_error(400,'benchmark request not allowed');return
         totals={};status=599
@@ -162,9 +204,13 @@ class Handler(BaseHTTPRequestHandler):
             req=urllib.request.Request(self.server.origin+self.path,data=wire,headers=h,method='POST')
             try: resp=self.server.opener.open(req,timeout=120)
             except urllib.error.HTTPError as exc:
-                # Do not relay potentially sensitive error headers/bodies or retry.
+                # Preserve terminal status, but never relay raw provider data.
                 status=exc.code
-                self.send_error(502,'upstream returned HTTP '+str(status));return
+                try:
+                    totals['error_category']=classify_http_error(exc)
+                finally:
+                    exc.close()
+                self.send_protocol_error(route,status if 400<=status<600 else 502,'upstream returned HTTP '+str(status));return
             with resp:
                 status=resp.status
                 self.send_response(status);ctype=resp.headers.get('Content-Type','application/json');self.send_header('Content-Type',ctype);self.end_headers()
@@ -183,8 +229,8 @@ class Handler(BaseHTTPRequestHandler):
                     except (ValueError,TypeError):pass
                     self.wfile.write(raw)
         except (OSError,Reject,TimeoutError,urllib.error.URLError):
-            # Connection may have admitted a model request: no automatic retry.
-            pass
+            # Connection may have admitted a model request: do not allow later calls.
+            totals['transport_incomplete']=True
         finally:
             self.server.meter.finish(totals,route,n,cap,status)
 
