@@ -1,0 +1,1 @@
+{"requests": 33, "input_tokens_or_conservative_bound": 1509759, "output_tokens_or_conservative_bound": 24002, "last_usage_known": true, "status": 200, "requested_model": "deepseek-flash", "requested_efforts": ["max"], "response_model_observed": ["deepseek-flash"], "forwarded_tool_counts": [4], "upstream_stopped": false}
