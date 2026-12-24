@@ -1,0 +1,1 @@
+{"tool": "raw-codex", "head": "303cdc2caf256aa5df660611120c2e3f7392365d", "base": "58ba11ecbd60863e2bfc6e32f0399ed4feb3927a", "review_text": "No actionable issues found.", "model": "deepseek-flash", "requested_effort": "ultra", "cli_effort": "max", "cli_version": "0.180.0", "usage": {"input_tokens": 2809101, "cached_input_tokens": 2565120, "output_tokens": 29508}}
