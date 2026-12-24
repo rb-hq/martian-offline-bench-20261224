@@ -22,6 +22,18 @@ jobs:
     timeout-minutes: 45
     environment: benchmark-review
     steps:
+      - name: Mask benchmark credential
+        shell: bash
+        env:
+          CODEX_CONFIG: ${{ secrets.CODEX_CONFIG }}
+        run: |
+          python3 - <<'PYTHON_MASK'
+          import os, tomllib
+          cfg = tomllib.loads(os.environ["CODEX_CONFIG"])
+          token = cfg["model_providers"][cfg["model_provider"]]["experimental_bearer_token"]
+          assert isinstance(token, str) and token
+          print("::add-mask::" + token)
+          PYTHON_MASK
       - name: Review fixed benchmark input
         uses: promplate/code-review@6f6e88462c2f2cb7b7669f6e26245285dca35257
         with:
