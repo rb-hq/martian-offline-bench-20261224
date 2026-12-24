@@ -1,5 +1,5 @@
 name: Benchmark Code Review
-run-name: Review benchmark PR #${{ inputs.pr }}
+run-name: 'Review benchmark PR ${{ inputs.pr }}'
 on:
   workflow_dispatch:
     inputs:
