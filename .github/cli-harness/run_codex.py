@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Raw Codex CLI reviewer. No provider credentials in this process."""
+from enum import Enum
 import json
 import os
 import pathlib
@@ -18,6 +19,26 @@ MAX_EVENTS = 4000
 MAX_LINE = 4 * 1024 * 1024
 MAX_OUTPUT = 256 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
+
+class FailureReason(Enum):
+    ELAPSED = "elapsed_time"
+    OUTPUT_TIMEOUT = "output_timeout"
+    INCOMPLETE_EVENT = "incomplete_event"
+    EVENT_SIZE = "event_size_limit"
+    EVENT_COUNT = "event_count_limit"
+    EVENT_JSON = "invalid_event_json"
+    FAILED_TURN = "failed_turn"
+    SECOND_TURN = "unexpected_second_turn"
+    UNSAFE_TOOL = "unsafe_tool"
+    EXIT = "unsuccessful_exit"
+    MISSING_FINAL = "missing_final"
+    FINAL_FILE = "missing_or_oversize_final_file"
+    RECEIPT_MISMATCH = "receipt_mismatch"
+
+class ReviewFailure(ValueError):
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason.value)
 
 def required(name):
     value = os.environ.get(name)
@@ -72,46 +93,59 @@ def monitor(command, env, cwd, prompt, log, last):
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise ValueError("codex elapsed time limit")
+                    raise ReviewFailure(FailureReason.ELAPSED)
                 if not selector.select(remaining):
-                    raise ValueError("codex output timeout")
+                    raise ReviewFailure(FailureReason.OUTPUT_TIMEOUT)
                 block = os.read(proc.stdout.fileno(), 65536)
                 if not block:
                     if pending:
-                        raise ValueError("incomplete JSONL event")
+                        raise ReviewFailure(FailureReason.INCOMPLETE_EVENT)
                     break
                 pending += block
                 if len(pending) > MAX_LINE and b"\n" not in pending:
-                    raise ValueError("oversize codex event")
+                    raise ReviewFailure(FailureReason.EVENT_SIZE)
                 while b"\n" in pending:
                     line, pending = pending.split(b"\n", 1)
                     if len(line) > MAX_LINE:
-                        raise ValueError("oversize codex event")
+                        raise ReviewFailure(FailureReason.EVENT_SIZE)
                     n += 1
                     if n > MAX_EVENTS:
-                        raise ValueError("codex event budget exceeded")
-                    event = json.loads(line)
+                        raise ReviewFailure(FailureReason.EVENT_COUNT)
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        raise ReviewFailure(FailureReason.EVENT_JSON) from None
+                    if not isinstance(event, dict):
+                        raise ReviewFailure(FailureReason.EVENT_JSON)
                     kind = event.get("type")
                     if kind in ("turn.failed", "error"):
-                        raise ValueError("codex reported a failed turn")
+                        raise ReviewFailure(FailureReason.FAILED_TURN)
                     if kind == "turn.completed":
                         if done is not None:
-                            raise ValueError("unexpected second turn")
+                            raise ReviewFailure(FailureReason.SECOND_TURN)
                         done = event.get("usage", {})
+                        if not isinstance(done, dict):
+                            raise ReviewFailure(FailureReason.EVENT_JSON)
                     if kind == "item.completed":
                         item = event.get("item", {})
+                        if not isinstance(item, dict):
+                            raise ReviewFailure(FailureReason.EVENT_JSON)
                         if item.get("type") in ("command_execution", "file_change", "web_search"):
-                            raise ValueError("unexpected unsafe tool execution")
+                            raise ReviewFailure(FailureReason.UNSAFE_TOOL)
                         if item.get("type") == "agent_message":
                             final = item.get("text")
-            if proc.wait(timeout=max(1, deadline - time.monotonic())) != 0:
-                raise ValueError("codex exited unsuccessfully")
+            try:
+                exit_code = proc.wait(timeout=max(1, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise ReviewFailure(FailureReason.OUTPUT_TIMEOUT) from None
+            if exit_code != 0:
+                raise ReviewFailure(FailureReason.EXIT)
             if done is None or not isinstance(final, str) or not final.strip():
-                raise ValueError("missing completed review")
+                raise ReviewFailure(FailureReason.MISSING_FINAL)
             if not last.is_file() or last.stat().st_size > MAX_OUTPUT:
-                raise ValueError("missing or oversize final review")
+                raise ReviewFailure(FailureReason.FINAL_FILE)
             if last.read_text().strip() != final.strip():
-                raise ValueError("final message receipt mismatch")
+                raise ReviewFailure(FailureReason.RECEIPT_MISMATCH)
             keys = ("input_tokens", "cached_input_tokens", "output_tokens")
             usage = {k: done[k] for k in keys if type(done.get(k)) is int and done[k] >= 0}
             return final, usage
@@ -194,6 +228,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except ReviewFailure as exc:
+        raise SystemExit("raw codex review incomplete: " + exc.reason.value) from None
     except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError):
         # No raw model output or gateway error bodies in public logs.
         raise SystemExit("raw codex review incomplete")

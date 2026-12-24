@@ -3,11 +3,12 @@
 No request/response content, credentials or tool text are logged.
 """
 import json, os, pathlib, re, threading, time, tomllib, urllib.error, urllib.request
+from enum import Enum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 MODEL = 'deepseek-flash'
-MAX_REQUESTS = 64
+MAX_REQUESTS = 128
 MAX_INPUT = 20_000_000
 MAX_OUTPUT = 512_000
 MAX_BODY = 8 * 1024 * 1024
@@ -18,6 +19,18 @@ FORWARD_HEADERS = {'anthropic-version', 'anthropic-beta', 'openai-beta', 'accept
 SAFE_EFFORT = {'max', 'ultra'}
 class Reject(Exception): pass
 class UpstreamStopped(Reject): pass
+
+class BudgetReason(Enum):
+    ACTIVE = 'active_request'
+    REQUEST = 'request_limit'
+    INPUT = 'input_limit'
+    OUTPUT = 'output_limit'
+    TIME = 'time_limit'
+
+class BudgetRejected(Reject):
+    def __init__(self,reason):
+        self.reason=reason
+        super().__init__('benchmark '+reason.value+' reached')
 
 def config():
     data = tomllib.loads(os.environ['CODEX_CONFIG'])
@@ -100,7 +113,11 @@ class Meter:
     def begin(self,cap,effort=None,tool_count=None):
         with self.lock:
             if self.stopped:raise UpstreamStopped("upstream failed; case stopped")
-            if self.active or self.requests>=MAX_REQUESTS or self.input>=MAX_INPUT or self.output+cap>MAX_OUTPUT or time.monotonic()-self.started>=MAX_SECONDS: raise Reject('benchmark request/time/token budget reached')
+            if self.active:raise BudgetRejected(BudgetReason.ACTIVE)
+            if self.requests>=MAX_REQUESTS:raise BudgetRejected(BudgetReason.REQUEST)
+            if self.input>=MAX_INPUT:raise BudgetRejected(BudgetReason.INPUT)
+            if self.output+cap>MAX_OUTPUT:raise BudgetRejected(BudgetReason.OUTPUT)
+            if time.monotonic()-self.started>=MAX_SECONDS:raise BudgetRejected(BudgetReason.TIME)
             self.requests+=1;self.active=True
             if effort in SAFE_EFFORT:self.efforts.add(effort)
             if tool_count is not None:self.tool_counts.add(tool_count)
@@ -204,6 +221,10 @@ class Handler(BaseHTTPRequestHandler):
             self.server.meter.begin(cap,effort,count)
         except UpstreamStopped:
             self.send_protocol_error(route,400,'benchmark case stopped after an upstream error');return
+        except BudgetRejected as exc:
+            # A fixed reason only: no arguments, request contents, usage or credentials.
+            print(json.dumps({'budget_rejection':exc.reason.value}),flush=True)
+            self.send_protocol_error(route,400,str(exc));return
         except (ValueError,Reject,TypeError,AttributeError):
             self.send_error(400,'benchmark request not allowed');return
         totals={};status=599
