@@ -83,6 +83,17 @@ def filter_tools(route,data):
     data['tools']=source
     return 4
 
+# Match the actual pinned clients, without rewriting their identity.
+CODEX_USER_AGENT=re.compile(r"codex_exec/0\.180\.0 \((?:Debian|Mac OS|Linux) [0-9]+(?:\.[0-9]+){0,3}; (?:x86_64|aarch64|arm64|amd64)\) unknown \(codex_exec; 0\.180\.0\)")
+CLAUDE_USER_AGENT=re.compile(r"claude-cli/2\.1\.358 \(external, sdk-cli\)")
+
+def native_user_agent(route,headers):
+    values=headers.get_all("User-Agent",[])
+    pattern=CODEX_USER_AGENT if route=="/v1/responses" else CLAUDE_USER_AGENT
+    if len(values)!=1 or not pattern.fullmatch(values[0]):
+        raise Reject('missing or unexpected native harness user agent')
+    return values[0]
+
 class Meter:
     def __init__(self):
         self.lock=threading.Lock(); self.started=time.monotonic(); self.requests=0; self.input=0;self.output=0;self.active=False;self.models=set();self.efforts=set();self.tool_counts=set();self.stopped=False
@@ -184,6 +195,7 @@ class Handler(BaseHTTPRequestHandler):
             data=json.loads(wire)
             if not isinstance(data,dict):raise Reject('invalid JSON')
             route,cap=validate(self.path,data)
+            user_agent=native_user_agent(route,self.headers)
             count=filter_tools(route,data)
             if route=='/v1/responses' and not data.get('max_output_tokens'):
                 data['max_output_tokens']=cap
@@ -196,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400,'benchmark request not allowed');return
         totals={};status=599
         try:
-            h={'Content-Type':'application/json'}
+            h={'Content-Type':'application/json','User-Agent':user_agent}
             if route.startswith('/v1/messages'):h['x-api-key']=self.server.key
             else:h['Authorization']='Bearer '+self.server.key
             for k,v in self.headers.items():
