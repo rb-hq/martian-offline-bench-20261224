@@ -40,8 +40,8 @@ jobs:
           codex-config: ${{ secrets.CODEX_CONFIG }}
           model-catalog: ${{ secrets.MODEL_CATALOG }}
           encrypt-snapshots: 'true'
-          session-retention-days: '1'
-          debug-retention-days: '1'
+          session-data-storage: git-refs
+          debug-retention-days: '0'
           instructions: |
             This is a read-only benchmark review of the exact PR head.
             Do not edit files, commit fixes, push any refs, open other pull requests or issues,
