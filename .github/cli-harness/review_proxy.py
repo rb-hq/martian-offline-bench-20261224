@@ -22,7 +22,7 @@ def config():
     data = tomllib.loads(os.environ['CODEX_CONFIG'])
     provider = data['model_providers'][data['model_provider']]
     base = urlsplit(provider['base_url'])
-    if base.scheme != 'https' or base.hostname != 'api.promplate.dev' or base.port not in (None, 443) or base.username or base.password or base.query or base.fragment or base.path.rstrip('/') != '/v1':
+    if base.scheme != 'https' or base.hostname != 'api.promplate.dev' or base.port not in (None, 443) or base.username or base.password or base.query or base.fragment or base.path not in ('', '/v1'):
         raise Reject('unexpected trusted provider endpoint')
     if data.get('model') != MODEL or data.get('model_reasoning_effort') not in SAFE_EFFORT:
         raise Reject('review configuration does not match expected DS model and tier')
