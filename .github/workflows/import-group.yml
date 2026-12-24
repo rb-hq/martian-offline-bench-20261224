@@ -1,0 +1,51 @@
+name: Import benchmark source group
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Public owner/repo
+        required: true
+        type: string
+      cases:
+        description: JSON array of case, base, head
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: import-group-${{ inputs.source }}
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SOURCE: ${{ inputs.source }}
+      CASES: ${{ inputs.cases }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Import exact public commits without checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]
+          jq -e 'type=="array" and length>0 and length<=10 and all(.[]; (.case|test("^case-[0-9]{3}$")) and (.base|test("^[0-9a-f]{40}$")) and (.head|test("^[0-9a-f]{40}$"))) and ((map(.case)|unique|length)==length)' <<< "$CASES" >/dev/null
+          git init --bare "$RUNNER_TEMP/source.git"
+          cd "$RUNNER_TEMP/source.git"
+          git remote add source "https://github.com/$SOURCE.git"
+          git remote add target "https://github.com/$GITHUB_REPOSITORY.git"
+          fetch_refs=()
+          push_refs=()
+          while IFS=$'\t' read -r case_id base head; do
+            fetch_refs+=("$base:refs/heads/$case_id-base" "$head:refs/heads/$case_id-head")
+            push_refs+=("refs/heads/$case_id-base:refs/heads/$case_id-base" "refs/heads/$case_id-head:refs/heads/$case_id-head")
+          done < <(jq -r '.[]|[.case,.base,.head]|@tsv' <<< "$CASES")
+          git fetch --no-tags source "${fetch_refs[@]}"
+          while IFS=$'\t' read -r case_id base head; do
+            test "$(git rev-parse "refs/heads/$case_id-base")" = "$base"
+            test "$(git rev-parse "refs/heads/$case_id-head")" = "$head"
+            git merge-base "$base" "$head" >/dev/null
+          done < <(jq -r '.[]|[.case,.base,.head]|@tsv' <<< "$CASES")
+          gh auth setup-git
+          git push --atomic target "${push_refs[@]}"
+          git ls-remote target 'refs/heads/case-*'
+
