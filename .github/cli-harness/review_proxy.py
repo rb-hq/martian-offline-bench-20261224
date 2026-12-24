@@ -13,6 +13,7 @@ MAX_INPUT = 20_000_000
 MAX_OUTPUT = 512_000
 MAX_BODY = 8 * 1024 * 1024
 MAX_SECONDS = 40 * 60
+MAX_ADMISSION_WAIT = 120
 MAX_PER_REQUEST_OUTPUT = 65_536
 ALLOWED = {'/v1/messages', '/v1/messages/count_tokens', '/v1/responses'}
 FORWARD_HEADERS = {'anthropic-version', 'anthropic-beta', 'openai-beta', 'accept'}
@@ -109,11 +110,23 @@ def native_user_agent(route,headers):
 
 class Meter:
     def __init__(self):
-        self.lock=threading.Lock(); self.started=time.monotonic(); self.requests=0; self.input=0;self.output=0;self.active=False;self.models=set();self.efforts=set();self.tool_counts=set();self.stopped=False
+        self.lock=threading.Condition(); self.started=time.monotonic(); self.requests=0; self.input=0;self.output=0;self.active=False;self.models=set();self.efforts=set();self.tool_counts=set();self.stopped=False
     def begin(self,cap,effort=None,tool_count=None):
+        deadline=min(self.started+MAX_SECONDS,time.monotonic()+MAX_ADMISSION_WAIT)
         with self.lock:
+            # A client can act on a flushed terminal event before the previous
+            # handler drains EOF and persists the meter. Wait for that lease,
+            # never for permission to run concurrently.
+            waited=False
+            while self.active and not self.stopped:
+                remaining=deadline-time.monotonic()
+                if remaining<=0:
+                    raise BudgetRejected(BudgetReason.TIME if time.monotonic()-self.started>=MAX_SECONDS else BudgetReason.ACTIVE)
+                waited=True
+                self.lock.wait(remaining)
             if self.stopped:raise UpstreamStopped("upstream failed; case stopped")
-            if self.active:raise BudgetRejected(BudgetReason.ACTIVE)
+            if waited and time.monotonic()>=deadline:
+                raise BudgetRejected(BudgetReason.TIME if time.monotonic()-self.started>=MAX_SECONDS else BudgetReason.ACTIVE)
             if self.requests>=MAX_REQUESTS:raise BudgetRejected(BudgetReason.REQUEST)
             if self.input>=MAX_INPUT:raise BudgetRejected(BudgetReason.INPUT)
             if self.output+cap>MAX_OUTPUT:raise BudgetRejected(BudgetReason.OUTPUT)
@@ -123,22 +136,33 @@ class Meter:
             if tool_count is not None:self.tool_counts.add(tool_count)
             return self.requests
     def finish(self,observed,route,wire_size,cap,status):
-        with self.lock:
-            # Fail closed for unknown accounting: charge a conservative request-size
-            # proxy and full allowed output, not zero. count_tokens is non-inference.
-            if route!='/v1/messages/count_tokens':
-                self.input += observed.get('input',wire_size)
-                self.output += observed.get('output',cap)
-            self.active=False
-            if status<200 or status>=300 or observed.get("transport_incomplete"):self.stopped=True
-            if observed.get('served_model')==MODEL:self.models.add(MODEL)
-            elif observed.get('served_model'):self.models.add('unexpected-or-provider-alias')
-            row={'requests':self.requests,'input_tokens_or_conservative_bound':self.input,'output_tokens_or_conservative_bound':self.output,'last_usage_known':('input' in observed and 'output'in observed),'status':status,'requested_model':MODEL,'requested_efforts':sorted(self.efforts),'response_model_observed':sorted(self.models),'forwarded_tool_counts':sorted(self.tool_counts),'upstream_stopped':self.stopped}
-            if 'error_category' in observed:row['upstream_error_category']=observed['error_category']
+        try:
+            with self.lock:
+                # Fail closed for unknown accounting: charge a conservative request-size
+                # proxy and full allowed output, not zero. count_tokens is non-inference.
+                if route!='/v1/messages/count_tokens':
+                    self.input += observed.get('input',wire_size)
+                    self.output += observed.get('output',cap)
+                if status<200 or status>=300 or observed.get("transport_incomplete"):self.stopped=True
+                if observed.get('served_model')==MODEL:self.models.add(MODEL)
+                elif observed.get('served_model'):self.models.add('unexpected-or-provider-alias')
+                row={'requests':self.requests,'input_tokens_or_conservative_bound':self.input,'output_tokens_or_conservative_bound':self.output,'last_usage_known':('input' in observed and 'output'in observed),'status':status,'requested_model':MODEL,'requested_efforts':sorted(self.efforts),'response_model_observed':sorted(self.models),'forwarded_tool_counts':sorted(self.tool_counts),'upstream_stopped':self.stopped}
+                if 'error_category' in observed:row['upstream_error_category']=observed['error_category']
+            # Publish without holding the condition lock: waiters can enforce
+            # their deadline, but the active lease still excludes admission.
             path=os.environ.get('METER_PATH')
             if path:
                 p=pathlib.Path(path);t=p.with_suffix('.tmp');t.write_text(json.dumps(row)+'\n');t.replace(p)
             print(json.dumps(row),flush=True)
+        except Exception:
+            with self.lock:self.stopped=True
+            raise
+        finally:
+            # A new lease is admitted only after accounting and receipt publication.
+            with self.lock:
+                self.active=False
+                self.lock.notify_all()
+
 
 def observe(doc, totals):
     if not isinstance(doc,dict): return
@@ -249,12 +273,26 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(status);ctype=resp.headers.get('Content-Type','application/json');self.send_header('Content-Type',ctype);self.end_headers()
                 if 'text/event-stream' in ctype:
                     # Read SSE lines rather than waiting for entire response.
+                    # A successful HTTP status is not proof of a completed stream.
+                    terminal={'/v1/responses':'response.completed','/v1/messages':'message_stop'}.get(route)
+                    completed=False
                     for line in resp:
-                        if time.monotonic()-self.server.meter.started>=MAX_SECONDS:break
+                        if time.monotonic()-self.server.meter.started>=MAX_SECONDS:
+                            totals['transport_incomplete']=True
+                            break
                         if line.startswith(b'data:'):
-                            try:observe(json.loads(line[5:].strip()),totals)
+                            try:
+                                doc=json.loads(line[5:].strip())
+                                observe(doc,totals)
+                                if isinstance(doc,dict):
+                                    event=doc.get('type')
+                                    if terminal is not None and event==terminal:completed=True
+                                    if event in ('error','response.failed','response.incomplete'):
+                                        totals['transport_incomplete']=True
                             except (ValueError,TypeError):pass
                         self.wfile.write(line);self.wfile.flush()
+                    if not completed or time.monotonic()-self.server.meter.started>=MAX_SECONDS:
+                        totals['transport_incomplete']=True
                 else:
                     raw=resp.read(MAX_BODY+1)
                     if len(raw)>MAX_BODY:raise Reject('response body limit')
