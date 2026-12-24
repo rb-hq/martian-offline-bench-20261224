@@ -15,5 +15,7 @@ jobs:
           persist-credentials: false
       - name: Offline policy tests
         run: python3 .github/cli-harness/test_copilot_policy.py
+      - name: Checkpoint publication recovery tests
+        run: python3 .github/cli-harness/test_checkpoint_publication.py
       - name: Actual pinned CLI with synthetic upstream on internal Docker network
         run: bash .github/cli-harness/test_copilot_docker.sh
