@@ -41,6 +41,10 @@ def prepare(n,root,repo=REPO):
             raise SystemExit('immutable merge-base mismatch')
     git('checkout','--quiet','--detach',row['head'])
     diff_args=('diff','--no-ext-diff','--no-textconv')
+    if diff_base!=row['base']:
+        # Git auto-abbreviation depends on the fetched object database size.
+        # Only corrected cases use full index hashes; keep historical ancestor bytes.
+        diff_args+=('--full-index',)
     with (meta/'diff.patch').open('wb') as f:
         git(*diff_args,diff_base,row['head'],'--',stdout=f)
     raw=patch_bytes(meta/'diff.patch')

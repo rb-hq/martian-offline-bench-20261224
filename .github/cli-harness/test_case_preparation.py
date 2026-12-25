@@ -44,7 +44,9 @@ class Policy(unittest.TestCase):
     def test_actual_diverged_fetch_and_ancestor_control(self):
         with tempfile.TemporaryDirectory() as d:
             root=pathlib.Path(d);repo,common,base,head=fixture(root)
-            canonical=git(repo,'diff','--no-ext-diff','--no-textconv',common,head,'--')
+            canonical=git(repo,'diff','--no-ext-diff','--no-textconv','--full-index',common,head,'--')
+            self.assertEqual(git(repo,'-c','core.abbrev=7','diff','--full-index',common,head,'--'),git(repo,'-c','core.abbrev=12','diff','--full-index',common,head,'--'))
+            historical=git(repo,'diff','--no-ext-diff','--no-textconv',common,head,'--')
             wrong=git(repo,'diff','--no-ext-diff','--no-textconv',base,head,'--')
             self.assertNotEqual(wrong,canonical);self.assertIn(b'unrelated.txt',wrong);self.assertNotIn(b'unrelated.txt',canonical)
             r=row('case-001',common,base,head,1)
@@ -60,8 +62,9 @@ class Policy(unittest.TestCase):
             anc=row('case-002',common,common,head,0)
             with patch.object(prepare_case,'case_row',return_value=anc):
                 proof2=prepare_case.prepare('2',root/'ancestor',repo.as_uri())
-            self.assertEqual((root/'ancestor'/'case-meta'/'diff.patch').read_bytes(),canonical)
-            self.assertEqual(proof2['patch_sha256'],proof['patch_sha256'])
+            self.assertEqual((root/'ancestor'/'case-meta'/'diff.patch').read_bytes(),historical)
+            self.assertEqual(proof2['patch_sha256'],hashlib.sha256(historical).hexdigest())
+            self.assertNotEqual(proof2['patch_sha256'],proof['patch_sha256'])
             bad={**r,'additions':2}
             with patch.object(prepare_case,'case_row',return_value=bad):
                 with self.assertRaisesRegex(SystemExit,'counts mismatch'):prepare_case.prepare('1',root/'bad',repo.as_uri())
