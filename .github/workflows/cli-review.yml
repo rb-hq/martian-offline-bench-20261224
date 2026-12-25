@@ -80,4 +80,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 trusted/.github/cli-harness/store_cli_result.py save "$HARNESS" "$PR_NUMBER" "$RUNNER_TEMP/review-case/output/result.json" "$RUNNER_TEMP/review-case/meter/meter.json"
+          python3 trusted/.github/cli-harness/store_cli_result.py save "$HARNESS" "$PR_NUMBER" "$RUNNER_TEMP/review-case/output/result.json" "$RUNNER_TEMP/review-case/meter/meter.json" "$RUNNER_TEMP/review-case/case-meta"

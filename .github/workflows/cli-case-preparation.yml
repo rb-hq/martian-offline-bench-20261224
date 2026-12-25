@@ -1,0 +1,45 @@
+name: CLI canonical case preparation
+on:
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: JSON array of benchmark case numbers to prepare, no inference
+        required: true
+        default: '[1,21,24,29,34,35,40,42,44,45]'
+        type: string
+permissions:
+  contents: read
+jobs:
+  policy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Case preparation and existing publication/proxy policy tests
+        run: |
+          python3 .github/cli-harness/test_case_preparation.py
+          python3 .github/cli-harness/test_checkpoint_publication.py
+          python3 .github/cli-harness/test_copilot_policy.py
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    needs: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        case: ${{ fromJSON(inputs.cases) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify immutable comparison, exact patch and readable limits
+        env:
+          CASE_NUMBER: ${{ matrix.case }}
+        run: python3 .github/cli-harness/prepare_case.py "$CASE_NUMBER" "$RUNNER_TEMP/review-case"

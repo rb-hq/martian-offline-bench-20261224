@@ -289,8 +289,8 @@ def native_user_agent(route,headers,harness=None):
     return values[0]
 
 class Meter:
-    def __init__(self, identity=None):
-        self.identity=identity
+    def __init__(self, identity=None, diff_identity=None):
+        self.identity=identity;self.diff_identity=diff_identity
         self.lock=threading.Condition(); self.started=time.monotonic(); self.requests=0; self.input=0;self.output=0;self.active=False;self.models=set();self.efforts=set();self.tool_counts=set();self.stopped=False;self.count_token_requests=0;self.attestations=[];self.copilot_task_called=False;self.copilot_task_receipt=None
     def begin(self,cap,effort=None,tool_count=None,prepare=None):
         deadline=min(self.started+MAX_SECONDS,time.monotonic()+MAX_ADMISSION_WAIT)
@@ -353,6 +353,7 @@ class Meter:
                 row={'requests':self.requests,'input_tokens_or_conservative_bound':self.input,'output_tokens_or_conservative_bound':self.output,'last_usage_known':('input' in observed and 'output'in observed),'status':status,'requested_model':MODEL,'requested_efforts':sorted(self.efforts),'response_model_observed':sorted(self.models),'forwarded_tool_counts':sorted(self.tool_counts),'upstream_stopped':self.stopped,
                      'case_identity':self.identity,'strict_routing':True,'attestation_version':ATTESTATION_VERSION,'attestation_status':'awaiting-wallet-verification',
                      'count_token_requests':self.count_token_requests,'inference_attestations':list(self.attestations)}
+                if self.diff_identity is not None:row['diff_identity']=self.diff_identity
                 if 'error_category' in observed:row['upstream_error_category']=observed['error_category']
             # Publish without holding the condition lock: waiters can enforce
             # their deadline, but the active lease still excludes admission.
@@ -571,7 +572,9 @@ def main():
     identity = {'harness':harness,'case':int(case),'head':row['head'],'base':row['base']}
     if not all(re.fullmatch(r'[0-9a-f]{40}', identity[k]) for k in ('head','base')):
         raise Reject('invalid immutable case refs')
-    server.origin=origin;server.key=key;server.fake=fake;server.meter=Meter(identity)
+    from case_identity import validate_diff_identity
+    proof=validate_diff_identity(row,json.loads(pathlib.Path(os.environ['DIFF_IDENTITY_PATH']).read_text()))
+    server.origin=origin;server.key=key;server.fake=fake;server.meter=Meter(identity,proof)
     server.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
     server.serve_forever()
 if __name__=='__main__':
