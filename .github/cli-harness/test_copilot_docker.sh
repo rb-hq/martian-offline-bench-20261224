@@ -21,7 +21,7 @@ printf 'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 2\n+
 printf 'Review the exact synthetic change using the same immutable tools.\n' > "$tmp/prompt.txt"
 printf '{"models":[{"slug":"deepseek-flash","context_window":193536}]}' > "$tmp/catalog.json"
 chmod -R a+rX "$tmp"; chmod 0777 "$tmp/output" "$tmp/meter"
-docker run -d --name "$proxy" --network "$net" --network-alias review-proxy --read-only --cap-drop ALL --security-opt no-new-privileges -e METER_PATH=/meter/meter.json -v "$tmp/meter:/meter:rw" -v "$trusted:/trusted:ro" "$image" python3 /trusted/test_copilot_mock_server.py >/dev/null
+docker run -d --name "$proxy" --network "$net" --network-alias review-proxy --read-only --cap-drop ALL --security-opt no-new-privileges -e METER_PATH=/meter/meter.json -e SYNTHETIC_REASONING_TASK="${SYNTHETIC_REASONING_TASK:-0}" -v "$tmp/meter:/meter:rw" -v "$trusted:/trusted:ro" "$image" python3 /trusted/test_copilot_mock_server.py >/dev/null
 ip=$(docker inspect --format "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$proxy")
 common=(--network "$net" --add-host "review-proxy:$ip" --read-only --cap-drop ALL --security-opt no-new-privileges)
 probe='import http.client,pathlib,socket,sys;assert socket.gethostbyname("review-proxy")==sys.argv[1];assert not any(r.split()[1]=="00000000" for r in pathlib.Path("/proc/net/route").read_text().splitlines()[1:]);c=http.client.HTTPConnection("review-proxy",8080,timeout=3);c.request("GET","/health");assert c.getresponse().status==200'

@@ -46,24 +46,40 @@ class H(http.server.BaseHTTPRequestHandler):
   else: args='{}'
   if idx==1 and getattr(self.server,'bad_task',False):
    bad=json.loads(args);bad['agent_type']='general-purpose';args=json.dumps(bad)
+  # Pilot-shaped synthetic response: a reasoning summary precedes the single
+  # validated native task. Keep the previous mock's tool-only shape as default.
+  outputs=[]
+  if idx==1 and os.environ.get('SYNTHETIC_REASONING_TASK')=='1':
+   reason={'id':'rs_1','type':'reasoning','status':'in_progress','summary':[]}
+   event('response.output_item.added',output_index=0,item=reason)
+   event('response.reasoning_summary_part.added',item_id='rs_1',output_index=0,summary_index=0,part={'type':'summary_text','text':''})
+   thought='Synthetic reasoning summary.'
+   event('response.reasoning_summary_text.delta',item_id='rs_1',output_index=0,summary_index=0,delta=thought)
+   event('response.reasoning_summary_text.done',item_id='rs_1',output_index=0,summary_index=0,text=thought)
+   summary={'type':'summary_text','text':thought}
+   event('response.reasoning_summary_part.done',item_id='rs_1',output_index=0,summary_index=0,part=summary)
+   reason={**reason,'status':'completed','summary':[summary]}
+   event('response.output_item.done',output_index=0,item=reason)
+   outputs.append(reason)
+  index=len(outputs)
   if idx<=2 and name:
    item={'id':'fc_1','type':'function_call','call_id':'call_1','name':name,'arguments':'','status':'in_progress'}
-   event('response.output_item.added',output_index=0,item=item)
-   event('response.function_call_arguments.delta',item_id='fc_1',output_index=0,delta=args)
-   event('response.function_call_arguments.done',item_id='fc_1',output_index=0,arguments=args)
-   item={**item,'arguments':args,'status':'completed'};event('response.output_item.done',output_index=0,item=item)
+   event('response.output_item.added',output_index=index,item=item)
+   event('response.function_call_arguments.delta',item_id='fc_1',output_index=index,delta=args)
+   event('response.function_call_arguments.done',item_id='fc_1',output_index=index,arguments=args)
+   item={**item,'arguments':args,'status':'completed'};event('response.output_item.done',output_index=index,item=item)
   else:
    text='Synthetic review fixture: code adds 1 instead of 2 in a.py line 1.'
    item={'id':'msg_'+str(idx),'type':'message','role':'assistant','status':'in_progress','content':[]}
-   event('response.output_item.added',output_index=0,item=item)
-   event('response.content_part.added',item_id=item['id'],output_index=0,content_index=0,part={'type':'output_text','text':'','annotations':[]})
-   event('response.output_text.delta',item_id=item['id'],output_index=0,content_index=0,delta=text)
-   event('response.output_text.done',item_id=item['id'],output_index=0,content_index=0,text=text)
-   part={'type':'output_text','text':text,'annotations':[]}; event('response.content_part.done',item_id=item['id'],output_index=0,content_index=0,part=part)
-   item={**item,'status':'completed','content':[part]};event('response.output_item.done',output_index=0,item=item)
+   event('response.output_item.added',output_index=index,item=item)
+   event('response.content_part.added',item_id=item['id'],output_index=index,content_index=0,part={'type':'output_text','text':'','annotations':[]})
+   event('response.output_text.delta',item_id=item['id'],output_index=index,content_index=0,delta=text)
+   event('response.output_text.done',item_id=item['id'],output_index=index,content_index=0,text=text)
+   part={'type':'output_text','text':text,'annotations':[]}; event('response.content_part.done',item_id=item['id'],output_index=index,content_index=0,part=part)
+   item={**item,'status':'completed','content':[part]};event('response.output_item.done',output_index=index,item=item)
   if idx==1 and hasattr(self.server,'entered'):
    self.server.entered.set();assert self.server.release.wait(5)
-  event('response.completed',response={**base,'status':'completed','output':[item],'usage':{'input_tokens':100,'input_tokens_details':{'cached_tokens':0},'output_tokens':30,'output_tokens_details':{'reasoning_tokens':0},'total_tokens':130}})
+  event('response.completed',response={**base,'status':'completed','output':outputs+[item],'usage':{'input_tokens':100,'input_tokens_details':{'cached_tokens':0},'output_tokens':30,'output_tokens_details':{'reasoning_tokens':0},'total_tokens':130}})
 
 class TestHandler(Handler):
     def do_GET(self):
