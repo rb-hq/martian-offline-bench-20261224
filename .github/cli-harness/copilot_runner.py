@@ -77,7 +77,19 @@ class Receipt:
                     'reasoning_present':bool(d.get('reasoning')),
                     'subagent':bool(agent),
                 },sort_keys=True),flush=True)
-            if d.get('model')!=MODEL or d.get('serverTools',{}).get('provider')!='openai-responses':raise InvalidReview('wrong-provider')
+            # Copilot 1.0.129 omits serverTools.provider when a Responses
+            # reasoning summary and tool requests are combined in one event.
+            # The model, unique API-call receipt, BYOK final event and isolated
+            # proxy/usage validation still apply. An explicit different provider
+            # is never accepted.
+            if d.get('model')!=MODEL:raise InvalidReview('wrong-model')
+            server=d.get('serverTools')
+            provider=server.get('provider') if isinstance(server,dict) else None
+            absent='serverTools' not in d or (isinstance(server,dict) and 'provider' not in server)
+            reasoning=d.get('reasoningText')
+            tools=d.get('toolRequests')
+            if provider!='openai-responses' and not (absent and isinstance(reasoning,str) and reasoning.strip() and isinstance(tools,list) and tools):
+                raise InvalidReview('wrong-provider')
             call=d.get('apiCallId')
             if not isinstance(call,str) or not call or call in self.calls:raise InvalidReview('duplicate-model-call')
             self.calls.add(call)

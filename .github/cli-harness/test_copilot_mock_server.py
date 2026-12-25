@@ -49,15 +49,15 @@ class H(http.server.BaseHTTPRequestHandler):
   # Pilot-shaped synthetic response: a reasoning summary precedes the single
   # validated native task. Keep the previous mock's tool-only shape as default.
   outputs=[]
-  if idx==1 and os.environ.get('SYNTHETIC_REASONING_TASK')=='1':
-   reason={'id':'rs_1','type':'reasoning','status':'in_progress','summary':[]}
+  if (idx==1 and os.environ.get('SYNTHETIC_REASONING_TASK')=='1') or os.environ.get('SYNTHETIC_REASONING_TASK')=='all':
+   reason={'id':'rs_'+str(idx),'type':'reasoning','status':'in_progress','summary':[]}
    event('response.output_item.added',output_index=0,item=reason)
-   event('response.reasoning_summary_part.added',item_id='rs_1',output_index=0,summary_index=0,part={'type':'summary_text','text':''})
+   event('response.reasoning_summary_part.added',item_id=reason['id'],output_index=0,summary_index=0,part={'type':'summary_text','text':''})
    thought='Synthetic reasoning summary.'
-   event('response.reasoning_summary_text.delta',item_id='rs_1',output_index=0,summary_index=0,delta=thought)
-   event('response.reasoning_summary_text.done',item_id='rs_1',output_index=0,summary_index=0,text=thought)
+   event('response.reasoning_summary_text.delta',item_id=reason['id'],output_index=0,summary_index=0,delta=thought)
+   event('response.reasoning_summary_text.done',item_id=reason['id'],output_index=0,summary_index=0,text=thought)
    summary={'type':'summary_text','text':thought}
-   event('response.reasoning_summary_part.done',item_id='rs_1',output_index=0,summary_index=0,part=summary)
+   event('response.reasoning_summary_part.done',item_id=reason['id'],output_index=0,summary_index=0,part=summary)
    reason={**reason,'status':'completed','summary':[summary]}
    event('response.output_item.done',output_index=0,item=reason)
    outputs.append(reason)

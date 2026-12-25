@@ -26,3 +26,7 @@ jobs:
         env:
           SYNTHETIC_REASONING_TASK: '1'
         run: bash .github/cli-harness/test_copilot_docker.sh
+      - name: Actual pinned CLI with reasoning across all synthetic calls
+        env:
+          SYNTHETIC_REASONING_TASK: 'all'
+        run: bash .github/cli-harness/test_copilot_docker.sh
