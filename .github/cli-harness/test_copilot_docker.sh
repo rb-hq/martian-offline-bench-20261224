@@ -32,7 +32,7 @@ for _ in $(seq 1 10); do
 done
 [[ "$ready" = true ]]
 docker run --rm "${common[@]}" --tmpfs /tmp:rw,exec,nosuid,size=512m --pids-limit 192 --memory 4g --cpus 2 \
-  -e CASE_DIR=/case -e CASE_DIFF_FILE=/case-meta/diff.patch -e BASE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -e HEAD_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -e MODEL=deepseek-flash \
+  -e SYNTHETIC_COPILOT_SHAPE=1 -e CASE_DIR=/case -e CASE_DIFF_FILE=/case-meta/diff.patch -e BASE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -e HEAD_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -e MODEL=deepseek-flash \
   -e PROMPT_FILE=/prompt.txt -e OUTPUT_FILE=/output/result.json -e BENCHMARK_BASE_URL=http://review-proxy:8080/v1 -e BENCHMARK_FAKE_TOKEN=benchmark-00000000000000000000000000000000 -e BENCHMARK_MODEL_CATALOG=/catalog.json \
   -v "$tmp/case:/case:ro" -v "$tmp/case-meta:/case-meta:ro" -v "$tmp/prompt.txt:/prompt.txt:ro" -v "$tmp/catalog.json:/catalog.json:ro" -v "$trusted:/trusted:ro" -v "$tmp/output:/output:rw" "$image" python3 /trusted/copilot_runner.py
 python3 - "$tmp/output/result.json" "$tmp/meter/meter.json" "$trusted" <<'PY'

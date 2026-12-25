@@ -58,6 +58,25 @@ class Receipt:
             self.byok+=1
             if agent:self.agent_calls+=1
         if kind=='assistant.message':
+            if os.environ.get('SYNTHETIC_COPILOT_SHAPE')=='1':
+                # This switch is set only by the no-secret synthetic test.
+                # Even there, emit only closed shape flags, never event content.
+                call=d.get('apiCallId')
+                server=d.get('serverTools')
+                print('SYNTHETIC_ASSISTANT_SHAPE '+json.dumps({
+                    'model_present':isinstance(d.get('model'),str),
+                    'model_matches':d.get('model')==MODEL,
+                    'provider_present':isinstance(server,dict) and isinstance(server.get('provider'),str),
+                    'provider_matches':isinstance(server,dict) and server.get('provider')=='openai-responses',
+                    'api_call_present':isinstance(call,str) and bool(call),
+                    'api_call_seen':isinstance(call,str) and call in self.calls,
+                    'content_nonempty':isinstance(d.get('content'),str) and bool(d['content'].strip()),
+                    'tool_requests_present':isinstance(d.get('toolRequests'),list),
+                    'tool_requests_nonempty':isinstance(d.get('toolRequests'),list) and bool(d['toolRequests']),
+                    'reasoning_text_present':isinstance(d.get('reasoningText'),str) and bool(d['reasoningText']),
+                    'reasoning_present':bool(d.get('reasoning')),
+                    'subagent':bool(agent),
+                },sort_keys=True),flush=True)
             if d.get('model')!=MODEL or d.get('serverTools',{}).get('provider')!='openai-responses':raise InvalidReview('wrong-provider')
             call=d.get('apiCallId')
             if not isinstance(call,str) or not call or call in self.calls:raise InvalidReview('duplicate-model-call')

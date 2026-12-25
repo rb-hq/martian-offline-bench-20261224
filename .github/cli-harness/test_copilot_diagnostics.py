@@ -1,4 +1,5 @@
-import os, pathlib, subprocess, sys, tempfile, unittest
+import contextlib, io, json, os, pathlib, subprocess, sys, tempfile, unittest
+from unittest.mock import patch
 from copilot_runner import Receipt, InvalidReview
 ROOT=pathlib.Path(__file__).parent
 class SafeDiagnostics(unittest.TestCase):
@@ -7,6 +8,15 @@ class SafeDiagnostics(unittest.TestCase):
             Receipt().event({"type":"model.call_start","id":"opaque-id","data":{"model":"hidden-secret-value"}})
         self.assertEqual(ctx.exception.category,"wrong-model")
         self.assertNotIn("hidden",str(ctx.exception))
+    def test_synthetic_shape_has_only_booleans(self):
+        out=io.StringIO()
+        with patch.dict(os.environ,{'SYNTHETIC_COPILOT_SHAPE':'1'}),contextlib.redirect_stdout(out):
+            with self.assertRaises(InvalidReview):
+                Receipt().event({'type':'assistant.message','id':'secret-event-id','data':{'model':'secret-model','serverTools':{'provider':'secret-provider'},'apiCallId':'secret-call','content':'secret-prompt','toolRequests':[{'secret-key':'secret-value'}],'reasoningText':'secret-reasoning'}})
+        line=out.getvalue().strip()
+        self.assertTrue(line.startswith('SYNTHETIC_ASSISTANT_SHAPE '))
+        self.assertNotIn('secret',line)
+        self.assertTrue(all(type(v) is bool for v in json.loads(line.split(' ',1)[1]).values()))
     def test_missing_receipt(self):
         with self.assertRaises(InvalidReview) as ctx:
             Receipt().finish({})
